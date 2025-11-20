@@ -1,0 +1,462 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Wildfire Risk AI Visualizer (Light Theme)</title>
+    
+    <!-- Tailwind CSS --><script src="https://cdn.tailwindcss.com"></script>
+    
+    <!-- React & ReactDOM --><script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    
+    <!-- Babel for JSX --><script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    
+    <!-- Deck.gl (Full Bundle includes TileLayer) --><script src="https://unpkg.com/deck.gl@8.9.35/dist.min.js"></script>
+    
+    <!-- PapaParse for fast CSV parsing --><script src="https://unpkg.com/papaparse@5.4.1/papaparse.min.js"></script>
+
+    <!-- FontAwesome --><link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+
+    <style>
+        body { margin: 0; background-color: #f0f2f5; color: #333; font-family: 'Inter', sans-serif; }
+        #app { height: 100vh; width: 100vw; overflow: hidden; }
+        
+        /* Custom Scrollbar for light theme */
+        ::-webkit-scrollbar { width: 8px; }
+        ::-webkit-scrollbar-track { background: #e0e2e5; }
+        ::-webkit-scrollbar-thumb { background: #bbb; border-radius: 4px; }
+        ::-webkit-scrollbar-thumb:hover { background: #999; }
+
+        /* Loading Spinner for light theme */
+        .loader {
+            border: 4px solid #ccc;
+            border-top: 4px solid #ef4444; /* Red remains for danger/loading */
+            border-radius: 50%;
+            width: 40px;
+            height: 40px;
+            animation: spin 1s linear infinite;
+        }
+        @keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
+        
+        /* Tooltip styling */
+        .deck-tooltip {
+            font-family: 'Inter', sans-serif;
+            font-size: 12px;
+        }
+
+        /* Simple fade in animation */
+        .animate-fade-in {
+            animation: fadeIn 0.3s ease-in-out;
+        }
+        @keyframes fadeIn {
+            from { opacity: 0; transform: translateY(-5px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+    </style>
+</head>
+<body>
+    <div id="app"></div>
+
+    <script type="text/babel">
+        const { useState, useEffect, useMemo, useRef } = React;
+        const { ScatterplotLayer, TileLayer, BitmapLayer } = deck;
+
+        // --- CONFIGURATION ---
+        // This is the file name the app looks for. 
+        // Ensure your CSV file is named exactly this and is in the same folder.
+        const DATA_URL = './fire_data.csv';
+
+        const COLOR_SCALE = [
+            [69, 255, 188],  // Low (Green)
+            [255, 255, 85],  // Med (Yellow)
+            [255, 165, 0],   // High (Orange)
+            [255, 50, 50]    // Severe (Red)
+        ];
+
+        // --- COMPONENTS ---
+
+        // 1. DeckGL Imperative Wrapper
+        const DeckGLOverlay = ({ layers, viewState, onViewStateChange, getTooltip }) => {
+            const containerRef = useRef(null);
+            const deckRef = useRef(null);
+
+            useEffect(() => {
+                deckRef.current = new deck.DeckGL({
+                    container: containerRef.current,
+                    initialViewState: viewState,
+                    controller: true,
+                    layers: layers,
+                    onViewStateChange: onViewStateChange,
+                    getTooltip: getTooltip,
+                    style: { backgroundColor: '#f0f2f5' } // Light background for the canvas
+                });
+
+                return () => {
+                    if (deckRef.current) deckRef.current.finalize();
+                };
+            }, []);
+
+            useEffect(() => {
+                if (deckRef.current) {
+                    deckRef.current.setProps({
+                        layers: layers,
+                        viewState: viewState,
+                        onViewStateChange: onViewStateChange,
+                        getTooltip: getTooltip
+                    });
+                }
+            }, [layers, viewState, onViewStateChange, getTooltip]);
+
+            return <div id="deckgl-overlay" ref={containerRef} style={{ width: '100%', height: '100%', position: 'absolute', top: 0, left: 0 }} />;
+        };
+
+        // 2. Main App Component
+        const App = () => {
+            const [data, setData] = useState(null);
+            const [loading, setLoading] = useState(true); // Start loading immediately
+            const [years, setYears] = useState([]);
+            const [selectedYear, setSelectedYear] = useState(null);
+            const [showLowRisk, setShowLowRisk] = useState(true);
+            const [isLegendOpen, setIsLegendOpen] = useState(true);
+            const [isSidebarOpen, setIsSidebarOpen] = useState(true); 
+            const [rowCount, setRowCount] = useState(0);
+            const [viewState, setViewState] = useState({
+                longitude: -117.794475, 
+                latitude: 33.683949,
+                zoom: 10, 
+                pitch: 0,
+                bearing: 0
+            });
+            const [error, setError] = useState(null);
+
+            // --- AUTO LOAD DATA ON MOUNT ---
+            useEffect(() => {
+                const loadData = () => {
+                    console.log("Attempting to fetch data from:", DATA_URL);
+                    
+                    // Temporary storage arrays
+                    const tempLats = [];
+                    const tempLons = [];
+                    const tempRisk = [];
+                    const tempYears = [];
+                    const uniqueYears = new Set();
+
+                    Papa.parse(DATA_URL, {
+                        download: true, // Fetch from URL
+                        worker: true, 
+                        header: true,
+                        skipEmptyLines: true,
+                        step: (row) => {
+                            const r = row.data;
+                            const lat = parseFloat(r.LATITUDE_left);
+                            const lon = parseFloat(r.LONGITUDE_left);
+                            const prob = parseFloat(r.fire_probability);
+                            const yr = parseInt(r.year);
+
+                            if (!isNaN(lat) && !isNaN(lon)) {
+                                tempLats.push(lat);
+                                tempLons.push(lon);
+                                tempRisk.push(isNaN(prob) ? 0 : prob);
+                                tempYears.push(isNaN(yr) ? 2025 : yr);
+                                uniqueYears.add(isNaN(yr) ? 2025 : yr);
+                            }
+                        },
+                        complete: () => {
+                            console.log("Parsing complete. Converting to TypedArrays...");
+                            
+                            const count = tempLats.length;
+                            if (count === 0) {
+                                setError("No valid data found in CSV.");
+                                setLoading(false);
+                                return;
+                            }
+
+                            const processedData = {
+                                length: count,
+                                attributes: {
+                                    getPosition: { value: new Float32Array(count * 2), size: 2 },
+                                    getFillColor: { value: new Uint8Array(count * 3), size: 3 },
+                                    getYear: new Int16Array(tempYears),
+                                    getRisk: new Float32Array(tempRisk)
+                                }
+                            };
+
+                            for (let i = 0; i < count; i++) {
+                                processedData.attributes.getPosition.value[i * 2] = tempLons[i];
+                                processedData.attributes.getPosition.value[i * 2 + 1] = tempLats[i];
+
+                                const risk = tempRisk[i];
+                                let color = [69, 255, 188]; 
+                                if (risk > 0.75) color = [255, 50, 50];      
+                                else if (risk > 0.5) color = [255, 165, 0];  
+                                else if (risk > 0.25) color = [255, 255, 85]; 
+
+                                processedData.attributes.getFillColor.value[i * 3] = color[0];
+                                processedData.attributes.getFillColor.value[i * 3 + 1] = color[1];
+                                processedData.attributes.getFillColor.value[i * 3 + 2] = color[2];
+                            }
+
+                            const sortedYears = Array.from(uniqueYears).sort((a, b) => a - b);
+                            setYears(sortedYears);
+                            setSelectedYear(sortedYears[0]);
+
+                            // Center on Irvine
+                            setViewState(v => ({
+                                ...v,
+                                longitude: -117.794475, 
+                                latitude: 33.683949,
+                                zoom: 10, 
+                                transitionDuration: 1000
+                            }));
+
+                            setData(processedData);
+                            setRowCount(count);
+                            setLoading(false);
+                        },
+                        error: (err) => {
+                            console.error("Papa Parse Error:", err);
+                            setLoading(false);
+                            setError(`Failed to load data: ${err.message || "File not found"}. Ensure 'fire_data.csv' is in the same folder.`);
+                        }
+                    });
+                };
+
+                loadData();
+            }, []);
+
+            // --- LAYERS ---
+            const layers = useMemo(() => {
+                const layersList = [];
+
+                // 1. BASE MAP LAYER (Carto Light Matter)
+                layersList.push(
+                    new TileLayer({
+                        id: 'base-map',
+                        data: 'https://basemaps.cartocdn.com/light_all/{z}/{x}/{y}.png',
+                        minZoom: 0,
+                        maxZoom: 19,
+                        tileSize: 256,
+                        renderSubLayers: props => {
+                            const {
+                                bbox: {west, south, east, north}
+                            } = props.tile;
+
+                            return new BitmapLayer(props, {
+                                data: null,
+                                image: props.data,
+                                bounds: [west, south, east, north]
+                            });
+                        }
+                    })
+                );
+
+                // 2. DATA LAYER
+                if (data && selectedYear) {
+                    layersList.push(
+                        new ScatterplotLayer({
+                            id: 'wildfire-risk-scatter',
+                            data: data, 
+                            
+                            // We now use 2 filter channels: [Year, Risk]
+                            extensions: [new deck.DataFilterExtension({filterSize: 2})],
+                            
+                            // Accessors for filter
+                            getFilterValue: (d, {index}) => [
+                                data.attributes.getYear[index],
+                                data.attributes.getRisk[index]
+                            ],
+                            
+                            // Ranges: 
+                            filterRange: [
+                                [selectedYear, selectedYear],
+                                [showLowRisk ? 0 : 0.250001, 9999] 
+                            ],
+
+                            pickable: true,
+                            opacity: 0.8,
+                            stroked: false,
+                            filled: true,
+                            radiusScale: 20,
+                            radiusMinPixels: 3,
+                            radiusMaxPixels: 50,
+                        })
+                    );
+                }
+
+                return layersList;
+            }, [data, selectedYear, showLowRisk]);
+
+            const getTooltip = ({object, index}) => {
+                if (index >= 0 && data) {
+                    const risk = data.attributes.getRisk[index];
+                    const year = data.attributes.getYear[index];
+                    if (risk !== undefined) {
+                        return {
+                            html: `
+                                <div class="p-2 bg-white text-gray-800 rounded shadow-lg border border-gray-300 text-xs">
+                                    <div class="font-bold text-red-600 mb-1">🔥 Wildfire Risk</div>
+                                    <div>Probability: <span class="font-mono">${(risk * 100).toFixed(1)}%</span></div>
+                                    <div>Year: ${year}</div>
+                                </div>
+                            `,
+                            style: {
+                                backgroundColor: 'white',
+                                color: '#333',
+                                zIndex: 1000,
+                                boxShadow: '0 2px 8px rgba(0,0,0,0.15)'
+                            }
+                        };
+                    }
+                }
+                return null;
+            };
+
+            const handleViewStateChange = ({ viewState }) => {
+                setViewState(viewState);
+            };
+
+            return (
+                <div className="relative w-full h-full flex overflow-hidden bg-gray-100">
+                    
+                    {/* SIDEBAR CONTROLS */}
+                    <div className="absolute left-4 top-4 z-50 w-80 bg-white/90 backdrop-blur-md border border-gray-200 rounded-xl p-6 shadow-xl flex flex-col text-sm text-gray-800 transition-all duration-300 ease-in-out">
+                        {/* Header - Always Visible */}
+                        <div className="flex items-center justify-between w-full">
+                            <div className="flex items-center gap-2">
+                                <i className="fa-solid fa-fire text-red-600 text-2xl"></i>
+                                <h1 className="text-xl font-bold bg-clip-text text-transparent bg-gradient-to-r from-red-600 to-yellow-600">
+                                    6242 Group Project
+                                </h1>
+                            </div>
+                            <button 
+                                onClick={() => setIsSidebarOpen(!isSidebarOpen)}
+                                className="p-2 text-gray-500 hover:text-gray-800 focus:outline-none"
+                            >
+                                <i className={`fa-solid fa-chevron-${isSidebarOpen ? 'up' : 'down'}`}></i>
+                            </button>
+                        </div>
+
+                        {/* Collapsible Content */}
+                        {isSidebarOpen && (
+                            <div className="mt-4 animate-fade-in flex flex-col gap-4">
+                                
+                                {/* LOADING STATE */}
+                                {loading && (
+                                    <div className="border-2 border-dashed border-gray-300 rounded-lg p-8 text-center bg-gray-50">
+                                        <div className="flex flex-col items-center">
+                                            <div className="loader mb-4"></div>
+                                            <p className="text-gray-700 font-semibold">Loading fire_data.csv...</p>
+                                            <p className="text-xs text-gray-500 mt-2">Fetching and processing data.</p>
+                                        </div>
+                                    </div>
+                                )}
+
+                                {/* ERROR STATE */}
+                                {error && (
+                                    <div className="p-4 bg-red-50 border border-red-200 rounded-lg text-red-700 text-center">
+                                        <i className="fa-solid fa-circle-exclamation text-2xl mb-2"></i>
+                                        <p className="font-bold">Error Loading Data</p>
+                                        <p className="text-xs mt-1">{error}</p>
+                                    </div>
+                                )}
+
+                                {/* CONTROLS (Visible after data load) */}
+                                {!loading && !error && data && (
+                                    <div>
+                                        <div className="mb-4 p-3 bg-gray-100 rounded flex items-center justify-between border border-gray-200">
+                                            <span className="text-gray-500 text-xs uppercase tracking-wide">Dataset</span>
+                                            <span className="font-mono text-green-600">{rowCount.toLocaleString()} points</span>
+                                        </div>
+
+                                        {/* Year Slider */}
+                                        <div className="mb-6">
+                                            <div className="flex justify-between mb-2">
+                                                <label className="text-gray-700 font-medium">Year</label>
+                                                <span className="bg-red-600 px-2 py-0.5 rounded text-xs font-bold text-white">{selectedYear}</span>
+                                            </div>
+                                            <input 
+                                                type="range" 
+                                                min={Math.min(...years)} 
+                                                max={Math.max(...years)} 
+                                                value={selectedYear || 2025}
+                                                onChange={(e) => setSelectedYear(parseInt(e.target.value))}
+                                                className="w-full h-2 bg-gray-300 rounded-lg appearance-none cursor-pointer accent-red-500"
+                                            />
+                                            <div className="flex justify-between text-xs text-gray-500 mt-1">
+                                                <span>{Math.min(...years)}</span>
+                                                <span>{Math.max(...years)}</span>
+                                            </div>
+                                        </div>
+
+                                        {/* Toggle Low Risk */}
+                                        <div className="mb-6 flex items-center justify-between p-2 rounded hover:bg-gray-50 transition">
+                                            <label className="text-gray-700 font-medium cursor-pointer select-none flex items-center gap-2">
+                                                <div className={`w-4 h-4 rounded border flex items-center justify-center ${showLowRisk ? 'bg-green-500 border-green-500' : 'border-gray-400 bg-white'}`}>
+                                                     {showLowRisk && <i className="fa-solid fa-check text-white text-[10px]"></i>}
+                                                </div>
+                                                <input 
+                                                    type="checkbox" 
+                                                    checked={showLowRisk}
+                                                    onChange={(e) => setShowLowRisk(e.target.checked)}
+                                                    className="hidden"
+                                                />
+                                                Show Low Risk Data
+                                            </label>
+                                        </div>
+
+                                        {/* Legend - Collapsible */}
+                                        <div className="border-t border-gray-200 pt-4">
+                                            <button 
+                                                onClick={() => setIsLegendOpen(!isLegendOpen)}
+                                                className="w-full flex items-center justify-between text-gray-500 text-xs uppercase tracking-wide mb-2 hover:text-gray-700 focus:outline-none"
+                                            >
+                                                <span>Probability Risk</span>
+                                                <i className={`fa-solid fa-chevron-${isLegendOpen ? 'up' : 'down'}`}></i>
+                                            </button>
+                                            
+                                            {isLegendOpen && (
+                                                <div className="space-y-2 animate-fade-in">
+                                                    <div className="flex items-center gap-2">
+                                                        <div className="w-3 h-3 rounded-full bg-[rgb(255,50,50)]"></div>
+                                                        <span>Severe (more then 75%)</span>
+                                                    </div>
+                                                    <div className="flex items-center gap-2">
+                                                        <div className="w-3 h-3 rounded-full bg-[rgb(255,165,0)]"></div>
+                                                        <span>High (50% - 75%)</span>
+                                                    </div>
+                                                    <div className="flex items-center gap-2">
+                                                        <div className="w-3 h-3 rounded-full bg-[rgb(255,255,85)]"></div>
+                                                        <span>Medium (25% - 50%)</span>
+                                                    </div>
+                                                    <div className="flex items-center gap-2">
+                                                        <div className="w-3 h-3 rounded-full bg-[rgb(69,255,188)]"></div>
+                                                        <span>Low (&lt; 25%)</span>
+                                                    </div>
+                                                </div>
+                                            )}
+                                        </div>
+                                    </div>
+                                )}
+                            </div>
+                        )}
+                    </div>
+
+                    {/* MAP AREA */}
+                    <div className="flex-1 relative w-full h-full">
+                        <DeckGLOverlay
+                            viewState={viewState}
+                            layers={layers}
+                            getTooltip={getTooltip}
+                            onViewStateChange={handleViewStateChange}
+                        />
+                    </div>
+                </div>
+            );
+        };
+
+        const root = ReactDOM.createRoot(document.getElementById('app'));
+        root.render(<App />);
+    </script>
+</body>
+</html>
