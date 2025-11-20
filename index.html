@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Wildfire Risk AI Visualizer (Light Theme)</title>
+    <title>Wildfire Risk Visualizer (Light Theme)</title>
     
     <!-- Tailwind CSS --><script src="https://cdn.tailwindcss.com"></script>
     
@@ -63,9 +63,9 @@
         const { ScatterplotLayer, TileLayer, BitmapLayer } = deck;
 
         // --- CONFIGURATION ---
-        // This is the file name the app looks for. 
-        // Ensure your CSV file is named exactly this and is in the same folder.
-        const DATA_URL = './fire_data.csv';
+        // FIXED: Generate an absolute URL dynamically. 
+        // Web Workers (used for fast parsing) cannot resolve './' relative paths correctly.
+        const DATA_URL = new URL('fire_data.csv', window.location.href).href;
 
         const COLOR_SCALE = [
             [69, 255, 188],  // Low (Green)
@@ -117,7 +117,7 @@
             const [loading, setLoading] = useState(true); // Start loading immediately
             const [years, setYears] = useState([]);
             const [selectedYear, setSelectedYear] = useState(null);
-            const [showLowRisk, setShowLowRisk] = useState(true);
+            const [showLowRisk, setShowLowRisk] = useState(false);
             const [isLegendOpen, setIsLegendOpen] = useState(true);
             const [isSidebarOpen, setIsSidebarOpen] = useState(true); 
             const [rowCount, setRowCount] = useState(0);
@@ -326,7 +326,7 @@
                             <div className="flex items-center gap-2">
                                 <i className="fa-solid fa-fire text-red-600 text-2xl"></i>
                                 <h1 className="text-xl font-bold bg-clip-text text-transparent bg-gradient-to-r from-red-600 to-yellow-600">
-                                    6242 Group Project
+                                    6242 Group Project Team 136
                                 </h1>
                             </div>
                             <button 
